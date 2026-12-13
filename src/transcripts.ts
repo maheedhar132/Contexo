@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import { flattenClaudeJsonlTranscript } from "./commands/hook.js";
+import { normalizeProjectRoot } from "./git.js";
 import type { HarnessId } from "./adapters/types.js";
 
 export type ImportSource = "claude-code" | "codex" | "gemini" | "cursor" | "auto";
@@ -150,7 +151,7 @@ function encodeClaudeProjectSlug(cwd: string): string {
 
 function sameDir(a?: string | null, b?: string | null): boolean {
   if (!a || !b) return false;
-  return resolve(a).replace(/[\\/]+$/, "").toLowerCase() === resolve(b).replace(/[\\/]+$/, "").toLowerCase();
+  return normalizeProjectRoot(a).toLowerCase() === normalizeProjectRoot(b).toLowerCase();
 }
 
 function extractClaudeJsonlCwd(raw: string): string | null {

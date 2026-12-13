@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 
 export type GitContext = {
@@ -25,7 +26,12 @@ function runGit(cwd: string, args: string[]): string | null {
 }
 
 export function normalizeProjectRoot(p: string): string {
-  return resolve(p).replace(/[\\/]+$/, "");
+  const abs = resolve(p);
+  try {
+    return realpathSync.native(abs).replace(/[\\/]+$/, "");
+  } catch {
+    return abs.replace(/[\\/]+$/, "");
+  }
 }
 
 export function inspectGitContext(cwd: string = process.cwd()): GitContext {

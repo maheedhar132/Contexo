@@ -33,6 +33,7 @@ describe("Phase 3: secret redaction (A4)", () => {
     const fakeStripe = ["sk", "live", "51H1234567890abcdefghijklmnop"].join("_");
     const fakePemHeader = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
     const fakePemFooter = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const fakeEnvSecret = ["INTERNAL_CLIENT_SECRET", '"top_secret_val_998877"'].join("=");
 
     const rawWithSecrets = [
       `Anthropic: ${fakeAnthropic}`,
@@ -43,7 +44,7 @@ describe("Phase 3: secret redaction (A4)", () => {
       `Stripe: ${fakeStripe}`,
       "Postgres: postgres://appuser:MySuperSecretPass!@db.example.com:5432/prod",
       "Header: Authorization: Bearer secret-bearer-token-xyz987654321",
-      'Env: INTERNAL_CLIENT_SECRET="top_secret_val_998877"',
+      `Env: ${fakeEnvSecret}`,
       `${fakePemHeader}\nMIIEpAIBAAKCAQEAtestkeymaterial\n${fakePemFooter}`,
     ].join("\n");
 
