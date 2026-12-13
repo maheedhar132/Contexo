@@ -6,9 +6,17 @@ import {
   readExistingBrief,
   type HandoffTarget,
 } from "../adapters/index.js";
-import { compressContext, buildCumulativeRawContext } from "../compress.js";
+import {
+  compressContext,
+  buildCumulativeRawContext,
+  detectCompressionProvider,
+  type CompressionProvider,
+} from "../compress.js";
 import { countTokens, DEFAULT_MODEL, formatUsd, resolveModel, usdSavedForTokens } from "../cost.js";
+import { checkSessionStaleness, inspectGitContext } from "../git.js";
 import { resolveTargetSession } from "../resolve.js";
+
+export const DEFAULT_MAX_BRIEF_TOKENS = 1200;
 
 export type HandoffOptions = {
   session?: string;
@@ -16,22 +24,44 @@ export type HandoffOptions = {
   apiKey?: string;
   skipCompression?: boolean;
   local?: boolean;
+  provider?: CompressionProvider;
+  compressModel?: string;
+  maxTokens?: number;
+  allProjects?: boolean;
 };
 
 export async function handoffCommand(target: HandoffTarget, opts: HandoffOptions = {}): Promise<void> {
   const cwd = opts.cwd ?? process.cwd();
-  const sessionRow = resolveTargetSession(opts.session);
+  const git = inspectGitContext(cwd);
+  const sessionRow = resolveTargetSession(opts.session, {
+    projectRoot: git.projectRoot,
+    allProjects: Boolean(opts.allProjects),
+  });
   if (!sessionRow) {
-    console.log(kleur.red("No session found. Save one first: contexo save --file <path>"));
+    console.log(
+      kleur.red(
+        "No session found for this project. Run `contexo import` or `contexo save --file <path>` (or pass --any-project).",
+      ),
+    );
     process.exitCode = 1;
     return;
+  }
+
+  const stalenessWarnings = checkSessionStaleness(sessionRow, git);
+  for (const w of stalenessWarnings) {
+    console.log(kleur.yellow("! ") + w);
   }
 
   const chain = getSessionChain(sessionRow.id);
   const cumulative = chain.length > 1;
   const rawTokensTotal = chain.reduce((sum, s) => sum + s.raw_tokens, 0);
 
-  const previousBrief = readExistingBrief(target, cwd, Boolean(opts.local));
+  const useLocal = opts.local ?? (process.env.CONTEXO_LOCAL_HANDOFF === "1");
+  const previousBrief = readExistingBrief(target, cwd, useLocal);
+
+  const maxBriefTokens =
+    opts.maxTokens ??
+    (process.env.CONTEXO_MAX_BRIEF_TOKENS ? Number.parseInt(process.env.CONTEXO_MAX_BRIEF_TOKENS, 10) : DEFAULT_MAX_BRIEF_TOKENS);
 
   let body = opts.skipCompression ? null : sessionRow.compressed_context;
   if (body && (cumulative || previousBrief)) body = null;
@@ -39,23 +69,34 @@ export async function handoffCommand(target: HandoffTarget, opts: HandoffOptions
 
   if (!body && !opts.skipCompression) {
     const rawInput = cumulative ? buildCumulativeRawContext(chain) : sessionRow.raw_context;
-    const label = [cumulative && `${chain.length} chained sessions`, previousBrief && "diffing against existing handoff"]
+    const chosenProvider = detectCompressionProvider(opts.provider, opts.apiKey);
+    const label = [
+      cumulative && `${chain.length} chained sessions`,
+      previousBrief && "diffing against existing handoff",
+      chosenProvider && `provider: ${chosenProvider}`,
+    ]
       .filter(Boolean)
       .join(", ");
-    console.log(
-      kleur.dim(`Compressing${label ? ` (${label})` : ""} (using your ANTHROPIC_API_KEY, ~$0.001 per compression)...`),
-    );
+    console.log(kleur.dim(`Compressing${label ? ` (${label})` : ""}...`));
     try {
-      const result = await compressContext(rawInput, opts.apiKey, previousBrief);
+      const result = await compressContext(rawInput, {
+        apiKey: opts.apiKey,
+        previousBrief,
+        provider: opts.provider,
+        model: opts.compressModel,
+        maxOutputTokens: Math.max(400, maxBriefTokens),
+      });
       body = result.compressed;
       compressedTokens = countTokens(body, DEFAULT_MODEL);
       if (!cumulative && !previousBrief) setCompressed(sessionRow.id, body, compressedTokens);
       const { entry } = resolveModel(result.modelUsed);
       const compressionCost =
-        (result.inputTokens * entry.input + result.outputTokens * entry.output) / 1_000_000;
+        result.providerUsed === "ollama"
+          ? 0
+          : (result.inputTokens * entry.input + result.outputTokens * entry.output) / 1_000_000;
       console.log(
         kleur.dim(
-          `  compression: ${result.inputTokens} in → ${result.outputTokens} out ` +
+          `  compression (${result.providerUsed}/${result.modelUsed}): ${result.inputTokens} in → ${result.outputTokens} out ` +
             `(${formatUsd(compressionCost)})`,
         ),
       );
@@ -69,13 +110,22 @@ export async function handoffCommand(target: HandoffTarget, opts: HandoffOptions
   }
 
   const fallbackRaw = cumulative ? buildCumulativeRawContext(chain) : sessionRow.raw_context;
+  const finalBody = body ?? fallbackRaw;
+
+  if (!opts.skipCompression && compressedTokens > maxBriefTokens) {
+    console.log(
+      kleur.yellow("! ") +
+        `Brief exceeds token budget (${compressedTokens.toLocaleString()} > ${maxBriefTokens.toLocaleString()} tokens). Consider re-compressing tersely.`,
+    );
+  }
+
   const writeRes = executeHandoffWrite({
     target,
     cwd,
-    body: body ?? fallbackRaw,
+    body: finalBody,
     sessionId: sessionRow.id,
     sourceHarness: sessionRow.harness_source,
-    local: opts.local,
+    local: useLocal,
   });
 
   const displayName = target === "all" ? "All detected harnesses (AGENTS.md-first)" : getAdapter(target).displayName;

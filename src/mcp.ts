@@ -14,6 +14,8 @@ import {
   HARNESS_IDS,
   type HandoffTarget,
 } from "./adapters/index.js";
+import { DEFAULT_MAX_BRIEF_TOKENS } from "./commands/handoff.js";
+import { checkSessionStaleness, formatGitSnapshotMarkdown, inspectGitContext } from "./git.js";
 import { resolveSessionByIdOrPrefix, resolveTargetSession } from "./resolve.js";
 
 async function resolveSafeCwd(mcpServer: McpServer, requestedCwd?: string): Promise<string> {
@@ -61,6 +63,7 @@ export function createContexoMcpServer(): McpServer {
       title: "Save AI Session Context",
       description:
         "Save the current AI session context to Contexo so it can be handed off to another harness later. Returns a session id. " +
+        "Automatically attaches Git branch/HEAD/status ground truth and scopes the session to the current repository. " +
         "You (the calling agent) already have model access — compress the context yourself and pass it as " +
         "compressed_context instead of relying on Contexo to call an LLM separately.",
       annotations: {
@@ -83,6 +86,7 @@ export function createContexoMcpServer(): McpServer {
           .string()
           .optional()
           .describe("Id (or prefix) of a prior session this one continues, for cumulative cross-harness handoff"),
+        cwd: z.string().optional().describe("Project directory to scope this session to; defaults to workspace root"),
         compressed_context: z
           .string()
           .optional()
@@ -105,16 +109,25 @@ export function createContexoMcpServer(): McpServer {
           parentSessionId = parent.id;
         }
 
+        const safeCwd = await resolveSafeCwd(mcpServer, a.cwd);
+        const git = inspectGitContext(safeCwd);
+        const gitBlock = formatGitSnapshotMarkdown(git);
+        const enrichedRaw =
+          gitBlock && !a.context.includes("[Git Ground Truth]") ? `${a.context.trim()}\n\n${gitBlock}` : a.context;
+
         const id = randomUUID();
         const name = a.name ?? `mcp-session-${new Date().toISOString().slice(0, 16)}`;
-        const rawTokens = countTokens(a.context, resolvedModel.model);
+        const rawTokens = countTokens(enrichedRaw, resolvedModel.model);
         saveSession({
           id,
           name,
           harnessSource: a.harness_source ?? null,
-          rawContext: a.context,
+          rawContext: enrichedRaw,
           rawTokens,
           parentSessionId,
+          projectRoot: git.projectRoot,
+          gitBranch: git.branch,
+          gitHead: git.headSha,
         });
 
         let compressedTokens: number | null = null;
@@ -130,6 +143,9 @@ export function createContexoMcpServer(): McpServer {
           tokens: rawTokens,
           continues: parentSessionId,
           compressed_tokens: compressedTokens,
+          project_root: git.projectRoot,
+          git_branch: git.branch,
+          git_head: git.headSha,
           ...(resolvedModel.warning ? { warning: resolvedModel.warning } : {}),
         });
       } catch (err) {
@@ -143,7 +159,7 @@ export function createContexoMcpServer(): McpServer {
     {
       title: "Load Saved Session Context",
       description:
-        "Load a previously-saved session by id (or id prefix). Returns compressed context if available, else raw.",
+        "Load a previously-saved session by id (or id prefix). Returns compressed context if available, else raw, plus staleness warnings if Git HEAD/branch moved.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -151,20 +167,28 @@ export function createContexoMcpServer(): McpServer {
       },
       inputSchema: {
         id: z.string().min(2).describe("Session UUID or unique prefix"),
+        cwd: z.string().optional().describe("Optional project directory to compare Git branch/HEAD against"),
       },
     },
     async (a) => {
       try {
         const s = resolveSessionByIdOrPrefix(a.id);
         if (!s) return textResult({ error: `session ${a.id} not found` }, true);
+        const safeCwd = await resolveSafeCwd(mcpServer, a.cwd);
+        const git = inspectGitContext(safeCwd);
+        const stalenessWarnings = checkSessionStaleness(s, git);
         return textResult({
           id: s.id,
           name: s.name,
           harness_source: s.harness_source,
+          project_root: s.project_root,
+          git_branch: s.git_branch,
+          git_head: s.git_head,
           raw_tokens: s.raw_tokens,
           compressed_tokens: s.compressed_tokens,
           context: s.compressed_context ?? s.raw_context,
           compressed: Boolean(s.compressed_context),
+          ...(stalenessWarnings.length > 0 ? { staleness_warnings: stalenessWarnings } : {}),
         });
       } catch (err) {
         return textResult({ error: err instanceof Error ? err.message : String(err) }, true);
@@ -208,8 +232,8 @@ export function createContexoMcpServer(): McpServer {
     {
       title: "List Contexo Sessions",
       description:
-        "List recent Contexo sessions, newest first. Also returns savings_summary: local, approximate " +
-        "tokens/$ saved across every compressed session on this machine.",
+        "List recent Contexo sessions for the current repository (or across all repositories with all_projects=true), newest first. " +
+        "Also returns savings_summary: local, approximate tokens/$ saved across every compressed session on this machine.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -217,20 +241,32 @@ export function createContexoMcpServer(): McpServer {
       },
       inputSchema: {
         limit: z.number().int().positive().max(200).optional().describe("Max sessions to return (default 20)"),
+        cwd: z.string().optional().describe("Project directory to filter by; defaults to workspace root"),
+        all_projects: z.boolean().optional().describe("If true, list sessions across all projects on this machine"),
       },
     },
     async (a) => {
       try {
-        const rows = listSessions(a.limit ?? 20).map((r) => ({
+        const safeCwd = await resolveSafeCwd(mcpServer, a.cwd);
+        const git = inspectGitContext(safeCwd);
+        const rows = listSessions(a.limit ?? 20, {
+          projectRoot: git.projectRoot,
+          allProjects: Boolean(a.all_projects),
+        }).map((r) => ({
           id: r.id,
           name: r.name,
           harness_source: r.harness_source,
+          project_root: r.project_root,
+          git_branch: r.git_branch,
+          git_head: r.git_head,
           raw_tokens: r.raw_tokens,
           compressed_tokens: r.compressed_tokens,
           updated_at: r.updated_at,
         }));
         const summary = getStatsSummary();
         return textResult({
+          project_root: git.projectRoot,
+          all_projects: Boolean(a.all_projects),
           sessions: rows,
           savings_summary: {
             sessions_compressed: summary.sessionsCompressed,
@@ -263,20 +299,34 @@ export function createContexoMcpServer(): McpServer {
         session_id: z
           .string()
           .optional()
-          .describe("Session id (or prefix) this handoff represents; defaults to the most recent session"),
+          .describe("Session id (or prefix) this handoff represents; defaults to the most recent session in this project"),
         cwd: z.string().optional().describe("Project directory to write into; defaults to workspace root"),
         local: z
           .boolean()
           .optional()
           .describe("If true, writes full brief to gitignored .contexo/handoff.md and bridges target configs"),
+        max_tokens: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(`Optional token budget check for the brief (default ${DEFAULT_MAX_BRIEF_TOKENS})`),
       },
     },
     async (a) => {
       try {
-        const session = resolveTargetSession(a.session_id);
+        const safeCwd = await resolveSafeCwd(mcpServer, a.cwd);
+        const git = inspectGitContext(safeCwd);
+        const session = resolveTargetSession(a.session_id, { projectRoot: git.projectRoot });
         if (!session) return textResult({ error: "No session found. Call save_context first." }, true);
 
-        const safeCwd = await resolveSafeCwd(mcpServer, a.cwd);
+        const briefTokens = countTokens(a.body, DEFAULT_MODEL);
+        const maxBudget = a.max_tokens ?? DEFAULT_MAX_BRIEF_TOKENS;
+        const budgetWarning =
+          briefTokens > maxBudget
+            ? `Brief is ${briefTokens} tokens (exceeds budget of ${maxBudget} tokens). Consider trimming verbose details.`
+            : undefined;
+
         const res = executeHandoffWrite({
           target: a.target as HandoffTarget,
           cwd: safeCwd,
@@ -291,7 +341,9 @@ export function createContexoMcpServer(): McpServer {
           bridged: res.bridged,
           target: a.target,
           session_id: session.id,
+          brief_tokens: briefTokens,
           local: Boolean(a.local),
+          ...(budgetWarning ? { warning: budgetWarning } : {}),
         });
       } catch (err) {
         return textResult({ error: err instanceof Error ? err.message : String(err) }, true);

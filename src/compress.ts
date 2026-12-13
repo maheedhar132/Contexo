@@ -1,12 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { countTokens, DEFAULT_MODEL } from "./cost.js";
 
-// Shared between the Anthropic-facing system prompt below (used by the CLI's
-// `contexo handoff`, which has no agent in the loop to delegate to) and the
-// agent-facing tool description in mcp.ts (used when Contexo is running as
-// an MCP tool inside an agent that already has its own model access — the
-// agent compresses using this exact format itself instead of Contexo making
-// a second, redundant, separately-billed LLM call). Keep in sync by editing
-// only here.
 export const BRIEF_FORMAT = `Produce a Markdown document with EXACTLY these sections, in this order. Omit any that would be empty.
 
 # Task
@@ -16,7 +10,7 @@ One paragraph. What the user is trying to accomplish, in their own words if poss
 Bulleted. Each = a concrete decision currently in force (technology, naming, approach). No provisional talk.
 
 # Changes so far
-Bulleted list of files created/modified with a one-line "why" per file, across the whole session.
+Bulleted list of files created/modified with a one-line "why" per file, across the whole session. Prefer ground-truth file paths from any [Git Ground Truth] block when present.
 
 # Dead ends
 Bulleted. Each = an approach that was tried and abandoned or rejected, with
@@ -36,8 +30,6 @@ Bulleted. Only questions the next agent must resolve to proceed. Do not invent q
 # Next step
 A single, unambiguous next action the new session should take.`;
 
-// Exported so tests can guard against regressing a section header without
-// hitting the Anthropic API.
 export const COMPRESSION_PROMPT = `You are compressing an AI-coding session (possibly spanning multiple harnesses/tools in sequence) so another AI harness can pick up work with zero re-onboarding.
 
 ${BRIEF_FORMAT}
@@ -56,57 +48,191 @@ You are ALSO given the PREVIOUS handoff brief that's currently written into the 
 - If nothing in the previous brief changed for a section, it's fine for that section to stay the same.
 - Never present a superseded fact as current.`;
 
+export type CompressionProvider = "anthropic" | "openai" | "gemini" | "ollama";
+
+export type CompressOptions = {
+  apiKey?: string;
+  previousBrief?: string | null;
+  provider?: CompressionProvider;
+  model?: string;
+  maxOutputTokens?: number;
+};
+
 export type CompressResult = {
   compressed: string;
+  providerUsed: CompressionProvider;
   modelUsed: string;
   inputTokens: number;
   outputTokens: number;
 };
 
+export function detectCompressionProvider(explicit?: CompressionProvider, apiKey?: string): CompressionProvider | null {
+  if (explicit) return explicit;
+  if (apiKey || process.env.ANTHROPIC_API_KEY) return "anthropic";
+  if (process.env.OPENAI_API_KEY) return "openai";
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) return "gemini";
+  if (process.env.CONTEXO_OLLAMA_MODEL) return "ollama";
+  return null;
+}
+
 export async function compressContext(
   rawContext: string,
-  apiKey?: string,
-  previousBrief?: string | null,
+  apiKeyOrOpts?: string | CompressOptions,
+  legacyPreviousBrief?: string | null,
 ): Promise<CompressResult> {
-  const key = apiKey ?? process.env.ANTHROPIC_API_KEY;
-  if (!key) {
+  const opts: CompressOptions =
+    typeof apiKeyOrOpts === "string" || apiKeyOrOpts === undefined
+      ? { apiKey: apiKeyOrOpts, previousBrief: legacyPreviousBrief }
+      : apiKeyOrOpts;
+
+  const provider = detectCompressionProvider(opts.provider, opts.apiKey);
+  if (!provider) {
     throw new Error(
-      "Compression requires ANTHROPIC_API_KEY. Set it in your environment, or pass --api-key.\n" +
-        "Contexo Pro will remove this requirement — compression runs on our servers.",
+      "Terminal compression requires an LLM provider: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, " +
+        "or CONTEXO_OLLAMA_MODEL (or pass --provider ollama).\n" +
+        "Inside an active MCP agent session, use save_context + write_handoff for zero-API-key self-compression.",
     );
   }
 
-  const client = new Anthropic({ apiKey: key });
-  const model = "claude-haiku-4-5";
-  const system = previousBrief ? COMPRESSION_PROMPT + "\n" + DIFF_ADDENDUM : COMPRESSION_PROMPT;
-  const userContent = previousBrief
-    ? `<previous_brief>\n${previousBrief}\n</previous_brief>\n\nCompress this session:\n\n<session>\n${rawContext}\n</session>`
+  const system = opts.previousBrief ? COMPRESSION_PROMPT + "\n" + DIFF_ADDENDUM : COMPRESSION_PROMPT;
+  const userContent = opts.previousBrief
+    ? `<previous_brief>\n${opts.previousBrief}\n</previous_brief>\n\nCompress this session:\n\n<session>\n${rawContext}\n</session>`
     : `Compress this session:\n\n<session>\n${rawContext}\n</session>`;
+  const maxTokens = opts.maxOutputTokens ?? 1500;
 
-  const response = await client.messages.create({
-    model,
-    max_tokens: 1500,
-    system,
-    messages: [{ role: "user", content: userContent }],
+  if (provider === "anthropic") {
+    const key = opts.apiKey ?? process.env.ANTHROPIC_API_KEY;
+    if (!key) throw new Error("Anthropic compression requires ANTHROPIC_API_KEY or --api-key.");
+    const client = new Anthropic({ apiKey: key });
+    const model = opts.model ?? "claude-haiku-4-5";
+    const response = await client.messages.create({
+      model,
+      max_tokens: maxTokens,
+      system,
+      messages: [{ role: "user", content: userContent }],
+    });
+    const compressed = response.content
+      .filter((c): c is Anthropic.TextBlock => c.type === "text")
+      .map((c) => c.text)
+      .join("\n")
+      .trim();
+    return {
+      compressed,
+      providerUsed: "anthropic",
+      modelUsed: model,
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+    };
+  }
+
+  if (provider === "openai") {
+    const key = opts.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!key) throw new Error("OpenAI compression requires OPENAI_API_KEY or --api-key.");
+    const model = opts.model ?? "gpt-4.1-mini";
+    const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: maxTokens,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: userContent },
+        ],
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`OpenAI compression failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    }
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const compressed = json.choices?.[0]?.message?.content?.trim() ?? "";
+    if (!compressed) throw new Error("OpenAI compression returned empty content.");
+    return {
+      compressed,
+      providerUsed: "openai",
+      modelUsed: model,
+      inputTokens: json.usage?.prompt_tokens ?? countTokens(system + userContent, model),
+      outputTokens: json.usage?.completion_tokens ?? countTokens(compressed, model),
+    };
+  }
+
+  if (provider === "gemini") {
+    const key = opts.apiKey ?? process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+    if (!key) throw new Error("Gemini compression requires GEMINI_API_KEY (or GOOGLE_API_KEY) or --api-key.");
+    const model = opts.model ?? "gemini-2.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: userContent }] }],
+        generationConfig: { maxOutputTokens: maxTokens },
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Gemini compression failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    }
+    const json = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    };
+    const compressed =
+      json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? "")
+        .join("\n")
+        .trim() ?? "";
+    if (!compressed) throw new Error("Gemini compression returned empty content.");
+    return {
+      compressed,
+      providerUsed: "gemini",
+      modelUsed: model,
+      inputTokens: json.usageMetadata?.promptTokenCount ?? countTokens(system + userContent, model),
+      outputTokens: json.usageMetadata?.candidatesTokenCount ?? countTokens(compressed, model),
+    };
+  }
+
+  // Ollama local provider (zero API key)
+  const model = opts.model ?? process.env.CONTEXO_OLLAMA_MODEL ?? "llama3.2";
+  const host = (process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
+  const res = await fetch(`${host}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: userContent },
+      ],
+    }),
   });
-
-  const compressed = response.content
-    .filter((c): c is Anthropic.TextBlock => c.type === "text")
-    .map((c) => c.text)
-    .join("\n")
-    .trim();
-
+  if (!res.ok) {
+    throw new Error(`Ollama compression failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  }
+  const json = (await res.json()) as {
+    message?: { content?: string };
+    prompt_eval_count?: number;
+    eval_count?: number;
+  };
+  const compressed = json.message?.content?.trim() ?? "";
+  if (!compressed) throw new Error("Ollama compression returned empty content.");
   return {
     compressed,
+    providerUsed: "ollama",
     modelUsed: model,
-    inputTokens: response.usage.input_tokens,
-    outputTokens: response.usage.output_tokens,
+    inputTokens: json.prompt_eval_count ?? countTokens(system + userContent, DEFAULT_MODEL),
+    outputTokens: json.eval_count ?? countTokens(compressed, DEFAULT_MODEL),
   };
 }
 
-// Builds one cumulative raw-context string from a session lineage
-// (oldest -> newest), so a chained handoff (Claude Code -> Codex -> Cursor)
-// compresses everything that happened, not just the latest hop.
 export function buildCumulativeRawContext(
   chain: { harness_source: string | null; raw_context: string }[],
 ): string {

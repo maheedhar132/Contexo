@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { saveSession } from "../db.js";
 import { countTokens, DEFAULT_MODEL } from "../cost.js";
+import { formatGitSnapshotMarkdown, inspectGitContext } from "../git.js";
 
 export type HookPayload = {
   hook_event_name?: string;
@@ -99,14 +100,20 @@ export async function hookCommand(opts: { input?: string } = {}): Promise<{ save
       const id = payload.session_id && payload.session_id.length >= 8 ? payload.session_id : randomUUID();
       const event = (payload.hook_event_name ?? "hook").toLowerCase();
       const name = `claude-${event}-${id.slice(0, 8)}`;
-      const rawTokens = countTokens(flattened, DEFAULT_MODEL);
+      const git = inspectGitContext(payload.cwd ?? process.cwd());
+      const gitBlock = formatGitSnapshotMarkdown(git);
+      const enriched = gitBlock ? `${flattened}\n\n${gitBlock}` : flattened;
+      const rawTokens = countTokens(enriched, DEFAULT_MODEL);
 
       saveSession({
         id,
         name,
         harnessSource: "claude-code",
-        rawContext: flattened,
+        rawContext: enriched,
         rawTokens,
+        projectRoot: git.projectRoot,
+        gitBranch: git.branch,
+        gitHead: git.headSha,
       });
       return { saved: true, id };
     }

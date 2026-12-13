@@ -10,6 +10,9 @@ export type SessionRow = {
   raw_tokens: number;
   compressed_tokens: number | null;
   parent_session_id: string | null;
+  project_root: string | null;
+  git_branch: string | null;
+  git_head: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -61,6 +64,9 @@ function migrate(conn: Database.Database): void {
       raw_tokens INTEGER NOT NULL DEFAULT 0,
       compressed_tokens INTEGER,
       parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+      project_root TEXT,
+      git_branch TEXT,
+      git_head TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -85,9 +91,20 @@ function migrate(conn: Database.Database): void {
   `);
 
   const columns = conn.prepare(`PRAGMA table_info(sessions)`).all() as { name: string }[];
-  if (!columns.some((c) => c.name === "parent_session_id")) {
+  const colNames = new Set(columns.map((c) => c.name));
+  if (!colNames.has("parent_session_id")) {
     conn.exec(`ALTER TABLE sessions ADD COLUMN parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL`);
   }
+  if (!colNames.has("project_root")) {
+    conn.exec(`ALTER TABLE sessions ADD COLUMN project_root TEXT`);
+  }
+  if (!colNames.has("git_branch")) {
+    conn.exec(`ALTER TABLE sessions ADD COLUMN git_branch TEXT`);
+  }
+  if (!colNames.has("git_head")) {
+    conn.exec(`ALTER TABLE sessions ADD COLUMN git_head TEXT`);
+  }
+  conn.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_root)`);
 }
 
 export function saveSession(input: {
@@ -97,18 +114,24 @@ export function saveSession(input: {
   rawContext: string;
   rawTokens: number;
   parentSessionId?: string | null;
+  projectRoot?: string | null;
+  gitBranch?: string | null;
+  gitHead?: string | null;
 }): void {
   const now = Date.now();
   db().prepare(
     `INSERT INTO sessions
-       (id, name, harness_source, raw_context, raw_tokens, parent_session_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       (id, name, harness_source, raw_context, raw_tokens, parent_session_id, project_root, git_branch, git_head, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name=excluded.name,
        harness_source=excluded.harness_source,
        raw_context=excluded.raw_context,
        raw_tokens=excluded.raw_tokens,
        parent_session_id=excluded.parent_session_id,
+       project_root=COALESCE(excluded.project_root, sessions.project_root),
+       git_branch=COALESCE(excluded.git_branch, sessions.git_branch),
+       git_head=COALESCE(excluded.git_head, sessions.git_head),
        updated_at=excluded.updated_at`,
   ).run(
     input.id,
@@ -117,6 +140,9 @@ export function saveSession(input: {
     input.rawContext,
     input.rawTokens,
     input.parentSessionId ?? null,
+    input.projectRoot ?? null,
+    input.gitBranch ?? null,
+    input.gitHead ?? null,
     now,
     now,
   );
@@ -151,7 +177,19 @@ export function findSessionsByPrefix(prefix: string, limit = 10): SessionRow[] {
     .all(escaped, limit) as SessionRow[];
 }
 
-export function listSessions(limit = 20): SessionRow[] {
+export function listSessions(
+  limit = 20,
+  opts: { projectRoot?: string | null; allProjects?: boolean } = {},
+): SessionRow[] {
+  if (opts.projectRoot && !opts.allProjects) {
+    return db()
+      .prepare(
+        `SELECT * FROM sessions
+         WHERE LOWER(project_root) = LOWER(?) OR project_root IS NULL
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(opts.projectRoot, limit) as SessionRow[];
+  }
   return db()
     .prepare(`SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?`)
     .all(limit) as SessionRow[];

@@ -4,7 +4,10 @@ import kleur from "kleur";
 import { saveSession } from "../db.js";
 import { countTokens, DEFAULT_MODEL, resolveModel, type ModelId } from "../cost.js";
 import { detectHarnesses } from "../adapters/index.js";
+import { formatGitSnapshotMarkdown, inspectGitContext } from "../git.js";
 import { resolveSessionByIdOrPrefix } from "../resolve.js";
+import { importCommand } from "./import.js";
+import type { ImportSource } from "../transcripts.js";
 
 export type SaveOptions = {
   name?: string;
@@ -14,18 +17,37 @@ export type SaveOptions = {
   cwd?: string;
   continues?: string;
   from?: string;
+  auto?: boolean;
 };
 
 export async function saveCommand(opts: SaveOptions): Promise<{ id: string; tokens: number }> {
   const cwd = opts.cwd ?? process.cwd();
+
+  if (opts.auto) {
+    const res = await importCommand({
+      from: (opts.from as ImportSource | undefined) ?? "auto",
+      name: opts.name,
+      cwd,
+      model: opts.model,
+      continues: opts.continues,
+    });
+    return { id: res.id, tokens: res.tokens };
+  }
+
   const raw = resolveInput(opts);
-  if (!raw.trim()) throw new Error("No context provided. Use --file <path>, --text <str>, or pipe stdin.");
+  if (!raw.trim()) {
+    throw new Error("No context provided. Use --auto, --file <path>, --text <str>, or pipe stdin.");
+  }
+
+  const git = inspectGitContext(cwd);
+  const gitBlock = formatGitSnapshotMarkdown(git);
+  const enriched = gitBlock && !raw.includes("[Git Ground Truth]") ? `${raw.trim()}\n\n${gitBlock}` : raw;
 
   const resolvedModel = resolveModel(opts.model ?? DEFAULT_MODEL);
   if (resolvedModel.warning) {
     console.log(kleur.yellow("! ") + resolvedModel.warning);
   }
-  const tokens = countTokens(raw, resolvedModel.model);
+  const tokens = countTokens(enriched, resolvedModel.model);
   const id = randomUUID();
   const name = opts.name ?? `session-${new Date().toISOString().slice(0, 16).replace("T", "-")}`;
   const detectedHarnesses = detectHarnesses(cwd);
@@ -41,11 +63,26 @@ export async function saveCommand(opts: SaveOptions): Promise<{ id: string; toke
     parentSessionId = parent.id;
   }
 
-  saveSession({ id, name, harnessSource: detected, rawContext: raw, rawTokens: tokens, parentSessionId });
+  saveSession({
+    id,
+    name,
+    harnessSource: detected,
+    rawContext: enriched,
+    rawTokens: tokens,
+    parentSessionId,
+    projectRoot: git.projectRoot,
+    gitBranch: git.branch,
+    gitHead: git.headSha,
+  });
 
   console.log(kleur.green("✓") + ` Saved session ${kleur.bold(id.slice(0, 8))} (${kleur.dim(name)})`);
   console.log(`  ${kleur.dim("tokens")}   ${tokens.toLocaleString()}`);
   if (detected) console.log(`  ${kleur.dim("source")}   ${detected}`);
+  if (git.isGitRepo) {
+    console.log(
+      `  ${kleur.dim("git")}      ${git.branch ?? "detached"}${git.headSha ? `@${git.headSha}` : ""} (${git.statusLines.length} changed)`,
+    );
+  }
   if (parentSessionId) {
     console.log(`  ${kleur.dim("continues")} ${parentSessionId.slice(0, 8)}`);
   }

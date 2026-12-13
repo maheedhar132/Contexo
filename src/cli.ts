@@ -1,6 +1,8 @@
 import { Command } from "commander";
 import kleur from "kleur";
 import { saveCommand } from "./commands/save.js";
+import { importCommand } from "./commands/import.js";
+import { clearCommand } from "./commands/clear.js";
 import { sessionsList, sessionShow, sessionDelete } from "./commands/sessions.js";
 import { handoffCommand } from "./commands/handoff.js";
 import { estimateCommand } from "./commands/estimate.js";
@@ -11,6 +13,8 @@ import { startMcpServer } from "./mcp.js";
 import { VERSION } from "./version.js";
 import { DEFAULT_MODEL, type ModelId } from "./cost.js";
 import { HANDOFF_TARGETS, HARNESS_IDS, isHandoffTarget } from "./adapters/index.js";
+import type { CompressionProvider } from "./compress.js";
+import type { ImportSource } from "./transcripts.js";
 
 const program = new Command();
 
@@ -21,10 +25,11 @@ program
 
 program
   .command("save")
-  .description("Save the current context as a Contexo session")
+  .description("Save the current context as a Contexo session (or --auto to import latest transcript)")
   .option("-n, --name <name>", "Session name")
   .option("-f, --file <path>", "Read context from file (use - for stdin)")
   .option("-t, --text <text>", "Inline context string")
+  .option("--auto", "Automatically discover and import the latest native harness transcript for this repo")
   .option("-m, --model <model>", "Model for token counting", DEFAULT_MODEL)
   .option("--from <harness>", `Source harness (${HARNESS_IDS.join(" | ")})`)
   .option("-c, --continues <id>", "Chain this session onto a prior one (id or prefix), for cumulative handoff")
@@ -33,9 +38,30 @@ program
       name: opts.name,
       file: opts.file,
       text: opts.text,
+      auto: Boolean(opts.auto),
       model: opts.model as ModelId,
       from: opts.from,
       continues: opts.continues,
+    });
+  });
+
+program
+  .command("import")
+  .description("Import the latest native session transcript from Claude Code, Codex CLI, Gemini CLI, or a file")
+  .option("--from <source>", "Transcript source: auto | claude-code | codex | gemini | cursor", "auto")
+  .option("-f, --file <path>", "Explicit transcript file path (.jsonl / .json / .md)")
+  .option("-n, --name <name>", "Session name")
+  .option("-m, --model <model>", "Model for token counting", DEFAULT_MODEL)
+  .option("-c, --continues <id>", "Chain onto a prior session id or prefix")
+  .option("--any-project", "Allow importing the newest transcript even if saved from another directory")
+  .action(async (opts) => {
+    await importCommand({
+      from: opts.from as ImportSource,
+      file: opts.file,
+      name: opts.name,
+      model: opts.model as ModelId,
+      continues: opts.continues,
+      anyProject: Boolean(opts.anyProject),
     });
   });
 
@@ -48,8 +74,9 @@ program
 
 program
   .command("sessions")
-  .description("List recent sessions")
-  .action(() => sessionsList());
+  .description("List recent sessions for the current repository (or --all across machine)")
+  .option("-a, --all", "List sessions across all projects on this machine")
+  .action((opts) => sessionsList({ all: Boolean(opts.all) }));
 
 program
   .command("show <id>")
@@ -65,17 +92,34 @@ program
   .command("handoff <target>")
   .description(`Hand off latest (or --session) context to a harness: ${HANDOFF_TARGETS.join(" | ")}`)
   .option("-s, --session <id>", "Session id or prefix")
-  .option("--api-key <key>", "Anthropic API key (falls back to ANTHROPIC_API_KEY)")
+  .option("-p, --provider <provider>", "Compression provider: anthropic | openai | gemini | ollama")
+  .option("--compress-model <model>", "Override model used for terminal compression")
+  .option("--api-key <key>", "Provider API key (falls back to ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY)")
   .option("--skip-compression", "Write raw context without compressing")
   .option("--local", "Store full brief in gitignored .contexo/handoff.md and write lightweight bridge pointers")
+  .option("--max-tokens <n>", "Brief token budget warning threshold", (v) => Number.parseInt(v, 10))
+  .option("--any-project", "Allow handing off the newest session from any project")
   .action(async (target: string, opts) => {
     if (!isHandoffTarget(target)) exitBadTarget(target);
     await handoffCommand(target, {
       session: opts.session,
+      provider: opts.provider as CompressionProvider | undefined,
+      compressModel: opts.compressModel,
       apiKey: opts.apiKey,
       skipCompression: opts.skipCompression,
-      local: Boolean(opts.local),
+      local: opts.local ? true : undefined,
+      maxTokens: opts.maxTokens,
+      allProjects: Boolean(opts.anyProject),
     });
+  });
+
+program
+  .command("clear [target]")
+  .description(`Remove Contexo handoff blocks from harness configs (default: all)`)
+  .action((target?: string) => {
+    const chosen = target ?? "all";
+    if (!isHandoffTarget(chosen)) exitBadTarget(chosen);
+    clearCommand(chosen);
   });
 
 program

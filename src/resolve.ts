@@ -30,7 +30,10 @@ export function resolveSessionByIdOrPrefix(idOrPrefix: string): SessionRow | und
   return matches[0];
 }
 
-export function resolveTargetSession(idOrPrefix?: string): SessionRow | undefined {
+export function resolveTargetSession(
+  idOrPrefix?: string,
+  opts: { projectRoot?: string | null; allProjects?: boolean } = {},
+): SessionRow | undefined {
   if (idOrPrefix) return resolveSessionByIdOrPrefix(idOrPrefix);
-  return listSessions(1)[0];
+  return listSessions(1, opts)[0];
 }

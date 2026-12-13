@@ -1,12 +1,16 @@
 {
   "name": "contexo",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Portable AI context and cost control across every AI coding harness.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {
     "contexo": {
       "command": "npx",
-      "args": ["-y", "@maheedhar132/contexo", "mcp"]
+      "args": [
+        "-y",
+        "@maheedhar132/contexo",
+        "mcp"
+      ]
     }
   }
 }

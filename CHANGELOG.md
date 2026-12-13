@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **Zero-touch native transcript importers (`contexo import` / `contexo save --auto`):** Auto-discovers and parses native session transcripts from Claude Code (`~/.claude/projects`), Codex CLI (`~/.codex/sessions`), and Gemini CLI (`~/.gemini`) with zero copy-paste.
+- **Git-grounded briefs & project-scoped sessions:** Automatically attaches Git branch, `HEAD` SHA, modified files (`git status`), and `git diff --stat` ground truth on save/import, and filters `contexo sessions` / `list_sessions` to the current repository by default (`--all` / `all_projects: true` for machine-wide view).
+- **Staleness checks, brief token budgets & `contexo clear`:** Warns when Git `HEAD` or branch has moved or a session is stale, enforces configurable brief token budgets (`--max-tokens`), and adds `contexo clear` to remove handoff blocks cleanly when a task ships.
+- **Provider-neutral terminal compression:** `contexo handoff` now supports `anthropic`, `openai`, `gemini`, and local `ollama` (`--provider ollama`, zero API key) in addition to zero-key MCP agent self-compression.
+
 ## 0.5.0
 
 - **7 harness adapters + `AGENTS.md`-first universal handoff:** Added `copilot` (`.github/copilot-instructions.md`), `gemini` (`GEMINI.md`), `windsurf` (`.windsurf/rules/contexo.md`), and `cline` (`.clinerules/contexo.md`), plus `contexo handoff all` which writes the canonical brief once to `AGENTS.md` and bridges detected harnesses (`@AGENTS.md` for Claude/Gemini, `alwaysApply` `.mdc` for Cursor).
