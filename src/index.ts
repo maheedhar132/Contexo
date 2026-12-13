@@ -4,6 +4,7 @@ export * from "./git.js";
 export * from "./redact.js";
 export * from "./proxy.js";
 export * from "./eval.js";
+export * from "./commands/doctor.js";
 export * from "./resolve.js";
 export * from "./transcripts.js";
 export * from "./adapters/index.js";

@@ -1,6 +1,6 @@
 {
   "name": "@maheedhar132/contexo",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "Portable AI context and cost control across every AI coding harness.",
   "keywords": [
     "ai",
@@ -39,6 +39,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "version:sync": "node scripts/sync-version.mjs",
+    "pack:agensi": "node scripts/pack-agensi.mjs",
     "prepublishOnly": "npm run version:sync && npm run typecheck && npm run test && npm run build"
   },
   "engines": {

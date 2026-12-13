@@ -10,6 +10,7 @@ import { statsCommand } from "./commands/stats.js";
 import { budgetRun, budgetSet, budgetShow } from "./commands/budget.js";
 import { proxyCommand } from "./commands/proxy.js";
 import { evalCommand } from "./commands/eval.js";
+import { doctorCommand } from "./commands/doctor.js";
 import { hookCommand } from "./commands/hook.js";
 import { startMcpServer } from "./mcp.js";
 import { VERSION } from "./version.js";
@@ -206,6 +207,14 @@ program
       model: opts.model,
       json: Boolean(opts.json),
     });
+  });
+
+program
+  .command("doctor")
+  .description("Check Node version, SQLite health, detected harnesses, pricing table, and budget configuration")
+  .option("--json", "Output JSON report")
+  .action((opts) => {
+    doctorCommand({ json: Boolean(opts.json) });
   });
 
 program

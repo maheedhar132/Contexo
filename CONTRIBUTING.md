@@ -16,7 +16,7 @@ Contexo is a small, focused CLI and MCP plugin. PRs are welcome; keep the surfac
 
 ## Commands overview
 
-`save`, `import`, `hook`, `sessions`, `show`, `delete`, `handoff`, `clear`, `estimate`, `stats`, `budget`, `run`, `mcp`.
+`save`, `import`, `hook`, `sessions`, `show`, `delete`, `handoff`, `clear`, `estimate`, `stats`, `budget`, `run`, `proxy`, `eval`, `doctor`, `mcp`.
 
 ## Dev loop
 

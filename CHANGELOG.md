@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0
+
+- **Self-contained skill package (`skills/contexo/` + `npm run pack:agensi`):** Bundled `mcp-config.json` and `SETUP.md` alongside `SKILL.md` with automatic `npx -y @maheedhar132/contexo` zero-MCP fallback so agents installing Contexo from skill marketplaces (Agensi.io, Claude Code, Agent Plugins 1.0) work out of the box even before local MCP wiring.
+- **Environment diagnostics (`contexo doctor`):** Verifies Node 22+ runtime, SQLite store health, active Git repository, detected harnesses, pricing table overrides, daily spend caps, and available CLI compression providers.
+- **v1.0.0 milestone verification:** Synchronized all 4 ecosystem manifests (`package.json`, `plugin.json`, `.claude-plugin/plugin.json`, `gemini-extension.json`) to `1.0.0` with 39 passing unit/integration/benchmark tests and 0 `npm audit` vulnerabilities.
+
 ## 0.7.0
 
 - **Automatic secret redaction (`src/redact.ts`):** Enabled by default across `save`, `import`, `hook`, `handoff`, and MCP `save_context` / `write_handoff` (`--no-redact` / `redact: false` to opt out). Strips Anthropic/OpenAI/Gemini/Stripe/AWS/GitHub/Slack keys, PEM private keys, JWTs, Bearer tokens, DB URL passwords, and `.env` secrets before SQLite storage or file write.

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "contexo": {
+      "command": "npx",
+      "args": ["-y", "@maheedhar132/contexo", "mcp"]
+    }
+  }
+}
