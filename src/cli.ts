@@ -10,7 +10,7 @@ import { hookCommand } from "./commands/hook.js";
 import { startMcpServer } from "./mcp.js";
 import { VERSION } from "./version.js";
 import { DEFAULT_MODEL, type ModelId } from "./cost.js";
-import type { HarnessId } from "./adapters/index.js";
+import { HANDOFF_TARGETS, HARNESS_IDS, isHandoffTarget } from "./adapters/index.js";
 
 const program = new Command();
 
@@ -26,7 +26,7 @@ program
   .option("-f, --file <path>", "Read context from file (use - for stdin)")
   .option("-t, --text <text>", "Inline context string")
   .option("-m, --model <model>", "Model for token counting", DEFAULT_MODEL)
-  .option("--from <harness>", "Source harness (e.g. claude-code, codex, cursor)")
+  .option("--from <harness>", `Source harness (${HARNESS_IDS.join(" | ")})`)
   .option("-c, --continues <id>", "Chain this session onto a prior one (id or prefix), for cumulative handoff")
   .action(async (opts) => {
     await saveCommand({
@@ -63,16 +63,18 @@ program
 
 program
   .command("handoff <target>")
-  .description("Hand off latest (or --session) context to another harness: claude-code | codex | cursor")
+  .description(`Hand off latest (or --session) context to a harness: ${HANDOFF_TARGETS.join(" | ")}`)
   .option("-s, --session <id>", "Session id or prefix")
   .option("--api-key <key>", "Anthropic API key (falls back to ANTHROPIC_API_KEY)")
   .option("--skip-compression", "Write raw context without compressing")
+  .option("--local", "Store full brief in gitignored .contexo/handoff.md and write lightweight bridge pointers")
   .action(async (target: string, opts) => {
-    if (!isHarness(target)) exitBadTarget(target);
+    if (!isHandoffTarget(target)) exitBadTarget(target);
     await handoffCommand(target, {
       session: opts.session,
       apiKey: opts.apiKey,
       skipCompression: opts.skipCompression,
+      local: Boolean(opts.local),
     });
   });
 
@@ -122,7 +124,7 @@ program
 
 program
   .command("mcp")
-  .description("Start the Contexo MCP server on stdio (attach from Claude Code, Cursor, Cline, etc.)")
+  .description("Start the Contexo MCP server on stdio (attach from Claude Code, Cursor, Copilot, Gemini, Cline, etc.)")
   .action(async () => {
     await startMcpServer();
   });
@@ -132,11 +134,7 @@ program.parseAsync(process.argv).catch((err) => {
   process.exit(1);
 });
 
-function isHarness(t: string): t is HarnessId {
-  return t === "claude-code" || t === "codex" || t === "cursor";
-}
-
 function exitBadTarget(t: string): never {
-  console.error(kleur.red(`Unknown harness: ${t}. Use one of: claude-code, codex, cursor`));
+  console.error(kleur.red(`Unknown harness: ${t}. Use one of: ${HANDOFF_TARGETS.join(", ")}`));
   process.exit(1);
 }

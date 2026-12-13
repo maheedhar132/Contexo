@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Adapter } from "./types.js";
-import { replaceContexoBlock } from "./types.js";
+import { replaceContexoBlock, stripContexoBlock } from "./types.js";
 
 const MDC_FRONTMATTER = [
   "---",
@@ -10,9 +10,6 @@ const MDC_FRONTMATTER = [
   "---",
 ].join("\n");
 
-// Cursor evolved from .cursorrules (legacy, still respected) to
-// .cursor/rules/*.mdc (newer). Without YAML frontmatter setting
-// `alwaysApply: true`, Cursor treats a .mdc rule as manual-only (@contexo).
 function preferredPath(cwd: string): { path: string; isMdc: boolean } {
   const rulesDir = join(cwd, ".cursor", "rules");
   if (existsSync(join(cwd, ".cursor"))) {
@@ -33,6 +30,7 @@ export const cursor: Adapter = {
   id: "cursor",
   displayName: "Cursor",
   configFileName: ".cursor/rules/contexo.mdc or .cursorrules",
+  supportsAtImport: false,
   detect(cwd) {
     return (
       existsSync(join(cwd, ".cursorrules")) ||
@@ -54,5 +52,19 @@ export const cursor: Adapter = {
     const next = replaceContexoBlock(existing, block);
     writeFileSync(path, next, "utf8");
     return path;
+  },
+  removeContexoBlock(cwd) {
+    const mdcPath = join(cwd, ".cursor", "rules", "contexo.mdc");
+    if (existsSync(mdcPath)) {
+      unlinkSync(mdcPath);
+      return mdcPath;
+    }
+    const legacyPath = join(cwd, ".cursorrules");
+    if (!existsSync(legacyPath)) return null;
+    const { changed, next } = stripContexoBlock(readFileSync(legacyPath, "utf8"));
+    if (!changed) return null;
+    if (!next.trim()) unlinkSync(legacyPath);
+    else writeFileSync(legacyPath, next, "utf8");
+    return legacyPath;
   },
 };

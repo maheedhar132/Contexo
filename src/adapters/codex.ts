@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Adapter } from "./types.js";
-import { replaceContexoBlock } from "./types.js";
+import { replaceContexoBlock, stripContexoBlock } from "./types.js";
 
 export const codex: Adapter = {
   id: "codex",
-  displayName: "Codex CLI",
+  displayName: "Codex CLI (AGENTS.md)",
   configFileName: "AGENTS.md",
+  supportsAtImport: false,
   detect(cwd) {
     return existsSync(join(cwd, "AGENTS.md")) || existsSync(join(cwd, ".codex"));
   },
@@ -19,6 +20,15 @@ export const codex: Adapter = {
     const existing = existsSync(p) ? readFileSync(p, "utf8") : "";
     const next = replaceContexoBlock(existing, block);
     writeFileSync(p, next, "utf8");
+    return p;
+  },
+  removeContexoBlock(cwd) {
+    const p = join(cwd, "AGENTS.md");
+    if (!existsSync(p)) return null;
+    const { changed, next } = stripContexoBlock(readFileSync(p, "utf8"));
+    if (!changed) return null;
+    if (!next.trim()) unlinkSync(p);
+    else writeFileSync(p, next, "utf8");
     return p;
   },
 };

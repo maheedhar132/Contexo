@@ -1,6 +1,11 @@
 import kleur from "kleur";
 import { setCompressed, getSessionChain } from "../db.js";
-import { getAdapter, wrapContexoBlock, extractContexoBlockBody, type HarnessId } from "../adapters/index.js";
+import {
+  executeHandoffWrite,
+  getAdapter,
+  readExistingBrief,
+  type HandoffTarget,
+} from "../adapters/index.js";
 import { compressContext, buildCumulativeRawContext } from "../compress.js";
 import { countTokens, DEFAULT_MODEL, formatUsd, resolveModel, usdSavedForTokens } from "../cost.js";
 import { resolveTargetSession } from "../resolve.js";
@@ -10,9 +15,10 @@ export type HandoffOptions = {
   cwd?: string;
   apiKey?: string;
   skipCompression?: boolean;
+  local?: boolean;
 };
 
-export async function handoffCommand(target: HarnessId, opts: HandoffOptions = {}): Promise<void> {
+export async function handoffCommand(target: HandoffTarget, opts: HandoffOptions = {}): Promise<void> {
   const cwd = opts.cwd ?? process.cwd();
   const sessionRow = resolveTargetSession(opts.session);
   if (!sessionRow) {
@@ -25,9 +31,7 @@ export async function handoffCommand(target: HarnessId, opts: HandoffOptions = {
   const cumulative = chain.length > 1;
   const rawTokensTotal = chain.reduce((sum, s) => sum + s.raw_tokens, 0);
 
-  const adapter = getAdapter(target);
-  const existingTargetContent = adapter.read(cwd);
-  const previousBrief = existingTargetContent ? extractContexoBlockBody(existingTargetContent) : null;
+  const previousBrief = readExistingBrief(target, cwd, Boolean(opts.local));
 
   let body = opts.skipCompression ? null : sessionRow.compressed_context;
   if (body && (cumulative || previousBrief)) body = null;
@@ -65,14 +69,24 @@ export async function handoffCommand(target: HarnessId, opts: HandoffOptions = {
   }
 
   const fallbackRaw = cumulative ? buildCumulativeRawContext(chain) : sessionRow.raw_context;
-  const block = wrapContexoBlock(body ?? fallbackRaw, sessionRow.id, sessionRow.harness_source);
-  const writtenTo = adapter.writeContexoBlock(cwd, block);
+  const writeRes = executeHandoffWrite({
+    target,
+    cwd,
+    body: body ?? fallbackRaw,
+    sessionId: sessionRow.id,
+    sourceHarness: sessionRow.harness_source,
+    local: opts.local,
+  });
 
+  const displayName = target === "all" ? "All detected harnesses (AGENTS.md-first)" : getAdapter(target).displayName;
   console.log(
     kleur.green("✓") +
-      ` Handoff ready: ${kleur.bold(adapter.displayName)}` +
-      kleur.dim(` (${writtenTo})`),
+      ` Handoff ready: ${kleur.bold(displayName)}` +
+      kleur.dim(` (${writeRes.primaryPath})`),
   );
+  if (writeRes.bridged.length > 0) {
+    console.log(kleur.dim(`  bridged     ${writeRes.bridged.join(", ")}`));
+  }
   if (cumulative) {
     console.log(kleur.dim(`  cumulative across ${chain.length} sessions: ${chain.map((s) => s.harness_source ?? "?").join(" → ")}`));
   }
@@ -95,5 +109,5 @@ export async function handoffCommand(target: HarnessId, opts: HandoffOptions = {
       ),
     );
   }
-  console.log(kleur.dim(`\nOpen ${adapter.displayName} in this folder to continue with full context.`));
+  console.log(kleur.dim(`\nOpen ${displayName} in this folder to continue with full context.`));
 }

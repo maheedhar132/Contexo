@@ -70,6 +70,9 @@ function readStdinSafe(): string {
 // Lifecycle hook handler (e.g. Claude Code PreCompact / SessionEnd).
 // Always exits cleanly (code 0) so a hook failure can never block the user's harness.
 export async function hookCommand(opts: { input?: string } = {}): Promise<{ saved: boolean; id?: string }> {
+  if (process.env.CONTEXO_DISABLE_HOOKS === "1" || process.env.CONTEXO_DISABLE_HOOKS === "true") {
+    return { saved: false };
+  }
   try {
     const rawStdin = opts.input ?? readStdinSafe();
     if (!rawStdin.trim()) return { saved: false };
