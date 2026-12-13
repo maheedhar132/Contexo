@@ -1,44 +1,81 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { encoding_for_model, get_encoding, type TiktokenModel } from "tiktoken";
+import { getContexoHome } from "./paths.js";
+import builtinPricing from "./pricing.json" with { type: "json" };
 
-export type Provider = "anthropic" | "openai";
+export type Provider = "anthropic" | "openai" | "google" | "other";
 
-export type ModelId =
-  | "claude-opus-4-5"
-  | "claude-sonnet-4-5"
-  | "claude-haiku-4-5"
-  | "gpt-4o"
-  | "gpt-4o-mini"
-  | "o1"
-  | "o1-mini";
+export type BuiltinModelId = keyof typeof builtinPricing;
+export type ModelId = BuiltinModelId | (string & {});
 
-type Price = { input: number; output: number };
-
-// USD per 1M tokens. Update quarterly. Sources: provider pricing pages.
-// Kept intentionally conservative — round up on input, down on output.
-const PRICING: Record<ModelId, { provider: Provider; price: Price }> = {
-  "claude-opus-4-5": { provider: "anthropic", price: { input: 15, output: 75 } },
-  "claude-sonnet-4-5": { provider: "anthropic", price: { input: 3, output: 15 } },
-  "claude-haiku-4-5": { provider: "anthropic", price: { input: 1, output: 5 } },
-  "gpt-4o": { provider: "openai", price: { input: 2.5, output: 10 } },
-  "gpt-4o-mini": { provider: "openai", price: { input: 0.15, output: 0.6 } },
-  "o1": { provider: "openai", price: { input: 15, output: 60 } },
-  "o1-mini": { provider: "openai", price: { input: 3, output: 12 } },
+export type ModelPricingEntry = {
+  provider: Provider;
+  input: number;
+  output: number;
 };
 
-export function providerFor(model: ModelId): Provider {
-  return PRICING[model].provider;
+export const DEFAULT_MODEL: BuiltinModelId = "claude-sonnet-4-5";
+
+function loadPricingTable(): Record<string, ModelPricingEntry> {
+  const table: Record<string, ModelPricingEntry> = { ...(builtinPricing as Record<string, ModelPricingEntry>) };
+  const overridePath = join(getContexoHome(), "pricing.json");
+  if (existsSync(overridePath)) {
+    try {
+      const raw = JSON.parse(readFileSync(overridePath, "utf8")) as Record<string, Partial<ModelPricingEntry>>;
+      for (const [k, v] of Object.entries(raw)) {
+        if (v && typeof v.input === "number" && typeof v.output === "number") {
+          table[k] = {
+            provider: (v.provider as Provider) ?? "other",
+            input: v.input,
+            output: v.output,
+          };
+        }
+      }
+    } catch {
+      // Ignore malformed user override so CLI/MCP never crashes on startup.
+    }
+  }
+  return table;
 }
 
-// Anthropic doesn't ship an official offline tokenizer; cl100k_base is close enough
-// for cost estimation (typically within 5-10%). We flag it as an estimate, not truth.
-function encoderFor(model: ModelId): { encode: (text: string) => Uint32Array; free: () => void } {
-  const provider = providerFor(model);
+export function resolveModel(input?: string | null): {
+  model: string;
+  entry: ModelPricingEntry;
+  warning?: string;
+} {
+  const table = loadPricingTable();
+  const trimmed = input?.trim();
+  if (!trimmed) {
+    return { model: DEFAULT_MODEL, entry: table[DEFAULT_MODEL]! };
+  }
+  if (table[trimmed]) {
+    return { model: trimmed, entry: table[trimmed]! };
+  }
+  const lower = trimmed.toLowerCase();
+  if (table[lower]) {
+    return { model: lower, entry: table[lower]! };
+  }
+  return {
+    model: DEFAULT_MODEL,
+    entry: table[DEFAULT_MODEL]!,
+    warning: `Unknown model "${trimmed}"; falling back to ${DEFAULT_MODEL} for token/cost estimation.`,
+  };
+}
+
+export function providerFor(model: ModelId): Provider {
+  return resolveModel(model).entry.provider;
+}
+
+// Anthropic and Google don't ship offline tokenizers in Node; cl100k_base / o200k_base
+// is close enough for offline cost preflight (typically within 5-10%) and flagged with isApproximate.
+function encoderFor(model: string, provider: Provider): { encode: (text: string) => Uint32Array; free: () => void } {
   if (provider === "openai") {
     try {
       const enc = encoding_for_model(model as unknown as TiktokenModel);
       return { encode: (t) => enc.encode(t), free: () => enc.free() };
     } catch {
-      const enc = get_encoding("cl100k_base");
+      const enc = get_encoding("o200k_base");
       return { encode: (t) => enc.encode(t), free: () => enc.free() };
     }
   }
@@ -46,8 +83,9 @@ function encoderFor(model: ModelId): { encode: (text: string) => Uint32Array; fr
   return { encode: (t) => enc.encode(t), free: () => enc.free() };
 }
 
-export function countTokens(text: string, model: ModelId): number {
-  const enc = encoderFor(model);
+export function countTokens(text: string, model: ModelId = DEFAULT_MODEL): number {
+  const resolved = resolveModel(model);
+  const enc = encoderFor(resolved.model, resolved.entry.provider);
   try {
     return enc.encode(text).length;
   } finally {
@@ -56,7 +94,7 @@ export function countTokens(text: string, model: ModelId): number {
 }
 
 export type CostEstimate = {
-  model: ModelId;
+  model: string;
   provider: Provider;
   inputTokens: number;
   estimatedOutputTokens: number;
@@ -64,44 +102,44 @@ export type CostEstimate = {
   estimatedOutputCostUsd: number;
   totalCostUsd: number;
   isApproximate: boolean;
+  warning?: string;
 };
 
 export function estimateCost(
   text: string,
-  model: ModelId,
+  model: ModelId = DEFAULT_MODEL,
   opts: { expectedOutputTokens?: number } = {},
 ): CostEstimate {
-  const inputTokens = countTokens(text, model);
-  // Default output guess: 25% of input, capped at 4000. Overridden by opts.
+  const resolved = resolveModel(model);
+  const inputTokens = countTokens(text, resolved.model);
   const estimatedOutputTokens =
     opts.expectedOutputTokens ?? Math.min(4000, Math.round(inputTokens * 0.25));
-  const { price, provider } = PRICING[model];
-  const inputCostUsd = (inputTokens / 1_000_000) * price.input;
-  const estimatedOutputCostUsd = (estimatedOutputTokens / 1_000_000) * price.output;
+  const { entry } = resolved;
+  const inputCostUsd = (inputTokens / 1_000_000) * entry.input;
+  const estimatedOutputCostUsd = (estimatedOutputTokens / 1_000_000) * entry.output;
   return {
-    model,
-    provider,
+    model: resolved.model,
+    provider: entry.provider,
     inputTokens,
     estimatedOutputTokens,
     inputCostUsd,
     estimatedOutputCostUsd,
     totalCostUsd: inputCostUsd + estimatedOutputCostUsd,
-    isApproximate: provider === "anthropic",
+    isApproximate: entry.provider !== "openai",
+    ...(resolved.warning ? { warning: resolved.warning } : {}),
   };
 }
 
-export function listModels(): ModelId[] {
-  return Object.keys(PRICING) as ModelId[];
+export function listModels(): string[] {
+  return Object.keys(loadPricingTable());
 }
 
-// Reference model for "$ saved" figures: avoided input tokens are priced at
-// this model's input rate, since it's the default assumption used elsewhere
-// (estimate_cost) for a typical daily-driver model. Approximate by design —
-// same "honest numbers" framing as estimateCost's isApproximate flag.
-const SAVINGS_REFERENCE_MODEL: ModelId = "claude-sonnet-4-5";
+const SAVINGS_REFERENCE_MODEL: BuiltinModelId = DEFAULT_MODEL;
 
 export function usdSavedForTokens(tokens: number, model: ModelId = SAVINGS_REFERENCE_MODEL): number {
-  return (tokens / 1_000_000) * PRICING[model].price.input;
+  const safeTokens = Math.max(0, tokens);
+  const { entry } = resolveModel(model);
+  return (safeTokens / 1_000_000) * entry.input;
 }
 
 export function formatUsd(n: number): string {

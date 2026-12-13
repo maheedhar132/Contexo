@@ -26,23 +26,28 @@ export type RunRow = {
 };
 
 let cached: Database.Database | null = null;
+let cachedPath: string | null = null;
 
 export function db(): Database.Database {
-  if (cached) return cached;
+  const currentDbPath = process.env.CONTEXO_HOME
+    ? `${process.env.CONTEXO_HOME.replace(/[\\/]+$/, "")}/contexo.db`
+    : DB_PATH;
+  if (cached && cachedPath === currentDbPath) return cached;
+  if (cached) cached.close();
   ensureContexoHome();
-  const conn = new Database(DB_PATH);
+  const conn = new Database(currentDbPath);
   conn.pragma("journal_mode = WAL");
   conn.pragma("foreign_keys = ON");
   migrate(conn);
   cached = conn;
+  cachedPath = currentDbPath;
   return conn;
 }
 
-// For tests: releases the file handle so a temp CONTEXO_HOME dir can be
-// removed cleanly (Windows keeps WAL-mode SQLite files locked otherwise).
 export function closeDb(): void {
   cached?.close();
   cached = null;
+  cachedPath = null;
 }
 
 function migrate(conn: Database.Database): void {
@@ -79,9 +84,6 @@ function migrate(conn: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
   `);
 
-  // sessions.parent_session_id didn't exist before 0.3.0 — add it for
-  // databases created by earlier versions. CREATE TABLE IF NOT EXISTS above
-  // only covers brand-new databases.
   const columns = conn.prepare(`PRAGMA table_info(sessions)`).all() as { name: string }[];
   if (!columns.some((c) => c.name === "parent_session_id")) {
     conn.exec(`ALTER TABLE sessions ADD COLUMN parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL`);
@@ -120,10 +122,6 @@ export function saveSession(input: {
   );
 }
 
-// Walks parent_session_id back to the root and returns the full lineage
-// oldest -> newest, so a handoff can compress everything that happened
-// across every harness hop, not just the most recent save. Guards against
-// a cycle (shouldn't happen, but a corrupted DB shouldn't infinite-loop).
 export function getSessionChain(id: string): SessionRow[] {
   const chain: SessionRow[] = [];
   const seen = new Set<string>();
@@ -144,6 +142,13 @@ export function setCompressed(id: string, compressed: string, tokens: number): v
 
 export function getSession(id: string): SessionRow | undefined {
   return db().prepare(`SELECT * FROM sessions WHERE id=?`).get(id) as SessionRow | undefined;
+}
+
+export function findSessionsByPrefix(prefix: string, limit = 10): SessionRow[] {
+  const escaped = prefix.replace(/[\\%_]/g, "\\$&");
+  return db()
+    .prepare(`SELECT * FROM sessions WHERE id LIKE ? || '%' ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?`)
+    .all(escaped, limit) as SessionRow[];
 }
 
 export function listSessions(limit = 20): SessionRow[] {
@@ -200,18 +205,17 @@ export type StatsSummary = {
   tokensSaved: number;
 };
 
-// Only counts sessions that were actually compressed (compressed_tokens set) —
-// an uncompressed save hasn't "saved" anything yet.
 export function getStatsSummary(): StatsSummary {
   const row = db()
     .prepare(
       `SELECT
          COUNT(*) AS sessionsCompressed,
          COALESCE(SUM(raw_tokens), 0) AS rawTokens,
-         COALESCE(SUM(compressed_tokens), 0) AS compressedTokens
+         COALESCE(SUM(compressed_tokens), 0) AS compressedTokens,
+         COALESCE(SUM(MAX(raw_tokens - compressed_tokens, 0)), 0) AS tokensSaved
        FROM sessions
        WHERE compressed_tokens IS NOT NULL`,
     )
-    .get() as { sessionsCompressed: number; rawTokens: number; compressedTokens: number };
-  return { ...row, tokensSaved: row.rawTokens - row.compressedTokens };
+    .get() as StatsSummary;
+  return row;
 }

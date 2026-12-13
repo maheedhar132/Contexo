@@ -3,20 +3,36 @@ import { join } from "node:path";
 import type { Adapter } from "./types.js";
 import { replaceContexoBlock } from "./types.js";
 
+const MDC_FRONTMATTER = [
+  "---",
+  "description: Contexo handoff brief (current task, decisions, dead ends, next step)",
+  "alwaysApply: true",
+  "---",
+].join("\n");
+
 // Cursor evolved from .cursorrules (legacy, still respected) to
-// .cursor/rules/*.mdc (newer). We prefer .cursor/rules/contexo.mdc when the
-// .cursor directory already exists, and fall back to .cursorrules otherwise
-// to avoid breaking users still on the legacy path.
-function preferredPath(cwd: string): string {
+// .cursor/rules/*.mdc (newer). Without YAML frontmatter setting
+// `alwaysApply: true`, Cursor treats a .mdc rule as manual-only (@contexo).
+function preferredPath(cwd: string): { path: string; isMdc: boolean } {
   const rulesDir = join(cwd, ".cursor", "rules");
-  if (existsSync(join(cwd, ".cursor"))) return join(rulesDir, "contexo.mdc");
-  return join(cwd, ".cursorrules");
+  if (existsSync(join(cwd, ".cursor"))) {
+    return { path: join(rulesDir, "contexo.mdc"), isMdc: true };
+  }
+  return { path: join(cwd, ".cursorrules"), isMdc: false };
+}
+
+function ensureMdcFrontmatter(content: string): string {
+  const trimmed = content.trimStart();
+  if (trimmed.startsWith("---\n") || trimmed.startsWith("---\r\n")) {
+    return content;
+  }
+  return trimmed.length > 0 ? `${MDC_FRONTMATTER}\n\n${trimmed}` : `${MDC_FRONTMATTER}\n`;
 }
 
 export const cursor: Adapter = {
   id: "cursor",
   displayName: "Cursor",
-  configFileName: ".cursorrules or .cursor/rules/contexo.mdc",
+  configFileName: ".cursor/rules/contexo.mdc or .cursorrules",
   detect(cwd) {
     return (
       existsSync(join(cwd, ".cursorrules")) ||
@@ -25,15 +41,18 @@ export const cursor: Adapter = {
     );
   },
   read(cwd) {
-    const p = preferredPath(cwd);
-    return existsSync(p) ? readFileSync(p, "utf8") : null;
+    const { path } = preferredPath(cwd);
+    return existsSync(path) ? readFileSync(path, "utf8") : null;
   },
   writeContexoBlock(cwd, block) {
-    const p = preferredPath(cwd);
-    if (p.includes(".cursor")) mkdirSync(join(cwd, ".cursor", "rules"), { recursive: true });
-    const existing = existsSync(p) ? readFileSync(p, "utf8") : "";
+    const { path, isMdc } = preferredPath(cwd);
+    if (isMdc) mkdirSync(join(cwd, ".cursor", "rules"), { recursive: true });
+    let existing = existsSync(path) ? readFileSync(path, "utf8") : "";
+    if (isMdc) {
+      existing = ensureMdcFrontmatter(existing);
+    }
     const next = replaceContexoBlock(existing, block);
-    writeFileSync(p, next, "utf8");
-    return p;
+    writeFileSync(path, next, "utf8");
+    return path;
   },
 };

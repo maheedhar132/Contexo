@@ -6,10 +6,11 @@ import { handoffCommand } from "./commands/handoff.js";
 import { estimateCommand } from "./commands/estimate.js";
 import { statsCommand } from "./commands/stats.js";
 import { budgetRun, budgetSet, budgetShow } from "./commands/budget.js";
+import { hookCommand } from "./commands/hook.js";
 import { startMcpServer } from "./mcp.js";
 import { VERSION } from "./version.js";
+import { DEFAULT_MODEL, type ModelId } from "./cost.js";
 import type { HarnessId } from "./adapters/index.js";
-import type { ModelId } from "./cost.js";
 
 const program = new Command();
 
@@ -22,9 +23,10 @@ program
   .command("save")
   .description("Save the current context as a Contexo session")
   .option("-n, --name <name>", "Session name")
-  .option("-f, --file <path>", "Read context from file")
+  .option("-f, --file <path>", "Read context from file (use - for stdin)")
   .option("-t, --text <text>", "Inline context string")
-  .option("-m, --model <model>", "Model for token counting", "claude-sonnet-4-5")
+  .option("-m, --model <model>", "Model for token counting", DEFAULT_MODEL)
+  .option("--from <harness>", "Source harness (e.g. claude-code, codex, cursor)")
   .option("-c, --continues <id>", "Chain this session onto a prior one (id or prefix), for cumulative handoff")
   .action(async (opts) => {
     await saveCommand({
@@ -32,8 +34,16 @@ program
       file: opts.file,
       text: opts.text,
       model: opts.model as ModelId,
+      from: opts.from,
       continues: opts.continues,
     });
+  });
+
+program
+  .command("hook")
+  .description("Handle harness lifecycle hooks (PreCompact / SessionEnd JSON on stdin)")
+  .action(async () => {
+    await hookCommand();
   });
 
 program
@@ -69,9 +79,9 @@ program
 program
   .command("estimate")
   .description("Estimate the token cost of a prompt before sending it")
-  .option("-f, --file <path>", "Read text from file")
+  .option("-f, --file <path>", "Read text from file (use - for stdin)")
   .option("-t, --text <text>", "Inline text")
-  .option("-m, --model <model>", "Model", "claude-sonnet-4-5")
+  .option("-m, --model <model>", "Model", DEFAULT_MODEL)
   .option("--expected-output <n>", "Expected output tokens", (v) => Number.parseInt(v, 10))
   .option("--all", "Compare across all supported models")
   .action((opts) => {
