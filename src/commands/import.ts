@@ -3,6 +3,7 @@ import kleur from "kleur";
 import { saveSession } from "../db.js";
 import { countTokens, DEFAULT_MODEL, resolveModel, type ModelId } from "../cost.js";
 import { formatGitSnapshotMarkdown, inspectGitContext } from "../git.js";
+import { redactSecrets } from "../redact.js";
 import { resolveSessionByIdOrPrefix } from "../resolve.js";
 import {
   discoverLatestTranscript,
@@ -18,9 +19,12 @@ export type ImportOptions = {
   model?: ModelId;
   continues?: string;
   anyProject?: boolean;
+  redact?: boolean;
 };
 
-export async function importCommand(opts: ImportOptions = {}): Promise<{ id: string; tokens: number; source: string }> {
+export async function importCommand(
+  opts: ImportOptions = {},
+): Promise<{ id: string; tokens: number; source: string; redactedCount: number }> {
   const cwd = opts.cwd ?? process.cwd();
   const git = inspectGitContext(cwd);
 
@@ -39,8 +43,11 @@ export async function importCommand(opts: ImportOptions = {}): Promise<{ id: str
     );
   }
 
+  const shouldRedact = opts.redact !== false;
+  const redaction = shouldRedact ? redactSecrets(imported.text) : { text: imported.text, count: 0, types: [] };
+
   const gitBlock = formatGitSnapshotMarkdown(git);
-  const enrichedContext = gitBlock ? `${imported.text}\n\n${gitBlock}` : imported.text;
+  const enrichedContext = gitBlock ? `${redaction.text}\n\n${gitBlock}` : redaction.text;
 
   const resolvedModel = resolveModel(opts.model ?? DEFAULT_MODEL);
   if (resolvedModel.warning) {
@@ -85,6 +92,9 @@ export async function importCommand(opts: ImportOptions = {}): Promise<{ id: str
   if (parentSessionId) {
     console.log(`  ${kleur.dim("continues")} ${parentSessionId.slice(0, 8)}`);
   }
+  if (redaction.count > 0) {
+    console.log(`  ${kleur.dim("redacted")} ${redaction.count} secret(s) (${redaction.types.join(", ")})`);
+  }
 
-  return { id, tokens, source: imported.source };
+  return { id, tokens, source: imported.source, redactedCount: redaction.count };
 }

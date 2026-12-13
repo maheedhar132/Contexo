@@ -5,6 +5,7 @@ import { saveSession } from "../db.js";
 import { countTokens, DEFAULT_MODEL, resolveModel, type ModelId } from "../cost.js";
 import { detectHarnesses } from "../adapters/index.js";
 import { formatGitSnapshotMarkdown, inspectGitContext } from "../git.js";
+import { redactSecrets } from "../redact.js";
 import { resolveSessionByIdOrPrefix } from "../resolve.js";
 import { importCommand } from "./import.js";
 import type { ImportSource } from "../transcripts.js";
@@ -18,9 +19,10 @@ export type SaveOptions = {
   continues?: string;
   from?: string;
   auto?: boolean;
+  redact?: boolean;
 };
 
-export async function saveCommand(opts: SaveOptions): Promise<{ id: string; tokens: number }> {
+export async function saveCommand(opts: SaveOptions): Promise<{ id: string; tokens: number; redactedCount?: number }> {
   const cwd = opts.cwd ?? process.cwd();
 
   if (opts.auto) {
@@ -30,8 +32,9 @@ export async function saveCommand(opts: SaveOptions): Promise<{ id: string; toke
       cwd,
       model: opts.model,
       continues: opts.continues,
+      redact: opts.redact,
     });
-    return { id: res.id, tokens: res.tokens };
+    return { id: res.id, tokens: res.tokens, redactedCount: res.redactedCount };
   }
 
   const raw = resolveInput(opts);
@@ -39,9 +42,15 @@ export async function saveCommand(opts: SaveOptions): Promise<{ id: string; toke
     throw new Error("No context provided. Use --auto, --file <path>, --text <str>, or pipe stdin.");
   }
 
+  const shouldRedact = opts.redact !== false;
+  const redaction = shouldRedact ? redactSecrets(raw) : { text: raw, count: 0, types: [] };
+
   const git = inspectGitContext(cwd);
   const gitBlock = formatGitSnapshotMarkdown(git);
-  const enriched = gitBlock && !raw.includes("[Git Ground Truth]") ? `${raw.trim()}\n\n${gitBlock}` : raw;
+  const enriched =
+    gitBlock && !redaction.text.includes("[Git Ground Truth]")
+      ? `${redaction.text.trim()}\n\n${gitBlock}`
+      : redaction.text;
 
   const resolvedModel = resolveModel(opts.model ?? DEFAULT_MODEL);
   if (resolvedModel.warning) {
@@ -86,7 +95,10 @@ export async function saveCommand(opts: SaveOptions): Promise<{ id: string; toke
   if (parentSessionId) {
     console.log(`  ${kleur.dim("continues")} ${parentSessionId.slice(0, 8)}`);
   }
-  return { id, tokens };
+  if (redaction.count > 0) {
+    console.log(`  ${kleur.dim("redacted")} ${redaction.count} secret(s) (${redaction.types.join(", ")})`);
+  }
+  return { id, tokens, redactedCount: redaction.count };
 }
 
 function resolveInput(opts: SaveOptions): string {

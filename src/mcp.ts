@@ -16,6 +16,7 @@ import {
 } from "./adapters/index.js";
 import { DEFAULT_MAX_BRIEF_TOKENS } from "./commands/handoff.js";
 import { checkSessionStaleness, formatGitSnapshotMarkdown, inspectGitContext } from "./git.js";
+import { redactSecrets } from "./redact.js";
 import { resolveSessionByIdOrPrefix, resolveTargetSession } from "./resolve.js";
 
 async function resolveSafeCwd(mcpServer: McpServer, requestedCwd?: string): Promise<string> {
@@ -87,6 +88,10 @@ export function createContexoMcpServer(): McpServer {
           .optional()
           .describe("Id (or prefix) of a prior session this one continues, for cumulative cross-harness handoff"),
         cwd: z.string().optional().describe("Project directory to scope this session to; defaults to workspace root"),
+        redact: z
+          .boolean()
+          .optional()
+          .describe("Automatically redact API keys, tokens, and DB passwords before storage (default true)"),
         compressed_context: z
           .string()
           .optional()
@@ -111,9 +116,13 @@ export function createContexoMcpServer(): McpServer {
 
         const safeCwd = await resolveSafeCwd(mcpServer, a.cwd);
         const git = inspectGitContext(safeCwd);
+        const shouldRedact = a.redact !== false;
+        const rawRedaction = shouldRedact ? redactSecrets(a.context) : { text: a.context, count: 0, types: [] };
         const gitBlock = formatGitSnapshotMarkdown(git);
         const enrichedRaw =
-          gitBlock && !a.context.includes("[Git Ground Truth]") ? `${a.context.trim()}\n\n${gitBlock}` : a.context;
+          gitBlock && !rawRedaction.text.includes("[Git Ground Truth]")
+            ? `${rawRedaction.text.trim()}\n\n${gitBlock}`
+            : rawRedaction.text;
 
         const id = randomUUID();
         const name = a.name ?? `mcp-session-${new Date().toISOString().slice(0, 16)}`;
@@ -131,9 +140,14 @@ export function createContexoMcpServer(): McpServer {
         });
 
         let compressedTokens: number | null = null;
+        let totalRedacted = rawRedaction.count;
         if (a.compressed_context) {
-          compressedTokens = countTokens(a.compressed_context, resolvedModel.model);
-          setCompressed(id, a.compressed_context, compressedTokens);
+          const compRedaction = shouldRedact
+            ? redactSecrets(a.compressed_context)
+            : { text: a.compressed_context, count: 0 };
+          totalRedacted += compRedaction.count;
+          compressedTokens = countTokens(compRedaction.text, resolvedModel.model);
+          setCompressed(id, compRedaction.text, compressedTokens);
         }
 
         return textResult({
@@ -146,6 +160,7 @@ export function createContexoMcpServer(): McpServer {
           project_root: git.projectRoot,
           git_branch: git.branch,
           git_head: git.headSha,
+          redacted_secrets: totalRedacted,
           ...(resolvedModel.warning ? { warning: resolvedModel.warning } : {}),
         });
       } catch (err) {
@@ -305,6 +320,10 @@ export function createContexoMcpServer(): McpServer {
           .boolean()
           .optional()
           .describe("If true, writes full brief to gitignored .contexo/handoff.md and bridges target configs"),
+        redact: z
+          .boolean()
+          .optional()
+          .describe("Automatically redact secrets before writing handoff files to disk (default true)"),
         max_tokens: z
           .number()
           .int()
@@ -320,7 +339,11 @@ export function createContexoMcpServer(): McpServer {
         const session = resolveTargetSession(a.session_id, { projectRoot: git.projectRoot });
         if (!session) return textResult({ error: "No session found. Call save_context first." }, true);
 
-        const briefTokens = countTokens(a.body, DEFAULT_MODEL);
+        const shouldRedact = a.redact !== false;
+        const redaction = shouldRedact ? redactSecrets(a.body) : { text: a.body, count: 0 };
+        const cleanBody = redaction.text;
+
+        const briefTokens = countTokens(cleanBody, DEFAULT_MODEL);
         const maxBudget = a.max_tokens ?? DEFAULT_MAX_BRIEF_TOKENS;
         const budgetWarning =
           briefTokens > maxBudget
@@ -330,7 +353,7 @@ export function createContexoMcpServer(): McpServer {
         const res = executeHandoffWrite({
           target: a.target as HandoffTarget,
           cwd: safeCwd,
-          body: a.body,
+          body: cleanBody,
           sessionId: session.id,
           sourceHarness: session.harness_source,
           local: a.local,
@@ -342,6 +365,7 @@ export function createContexoMcpServer(): McpServer {
           target: a.target,
           session_id: session.id,
           brief_tokens: briefTokens,
+          redacted_secrets: redaction.count,
           local: Boolean(a.local),
           ...(budgetWarning ? { warning: budgetWarning } : {}),
         });

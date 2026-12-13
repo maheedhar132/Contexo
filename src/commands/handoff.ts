@@ -14,6 +14,7 @@ import {
 } from "../compress.js";
 import { countTokens, DEFAULT_MODEL, formatUsd, resolveModel, usdSavedForTokens } from "../cost.js";
 import { checkSessionStaleness, inspectGitContext } from "../git.js";
+import { redactSecrets } from "../redact.js";
 import { resolveTargetSession } from "../resolve.js";
 
 export const DEFAULT_MAX_BRIEF_TOKENS = 1200;
@@ -28,6 +29,7 @@ export type HandoffOptions = {
   compressModel?: string;
   maxTokens?: number;
   allProjects?: boolean;
+  redact?: boolean;
 };
 
 export async function handoffCommand(target: HandoffTarget, opts: HandoffOptions = {}): Promise<void> {
@@ -110,7 +112,14 @@ export async function handoffCommand(target: HandoffTarget, opts: HandoffOptions
   }
 
   const fallbackRaw = cumulative ? buildCumulativeRawContext(chain) : sessionRow.raw_context;
-  const finalBody = body ?? fallbackRaw;
+  const rawBody = body ?? fallbackRaw;
+  const shouldRedact = opts.redact !== false;
+  const redaction = shouldRedact ? redactSecrets(rawBody) : { text: rawBody, count: 0, types: [] };
+  const finalBody = redaction.text;
+
+  if (redaction.count > 0) {
+    console.log(kleur.dim(`  redacted    ${redaction.count} secret(s) (${redaction.types.join(", ")})`));
+  }
 
   if (!opts.skipCompression && compressedTokens > maxBriefTokens) {
     console.log(

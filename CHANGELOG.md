@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- **Automatic secret redaction (`src/redact.ts`):** Enabled by default across `save`, `import`, `hook`, `handoff`, and MCP `save_context` / `write_handoff` (`--no-redact` / `redact: false` to opt out). Strips Anthropic/OpenAI/Gemini/Stripe/AWS/GitHub/Slack keys, PEM private keys, JWTs, Bearer tokens, DB URL passwords, and `.env` secrets before SQLite storage or file write.
+- **Exact metering & hard budget cap proxy (`contexo proxy`):** Local HTTP proxy (`ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`) that meters exact provider-reported tokens across JSON and SSE streaming calls, prices cached vs. uncached tokens, and enforces daily caps deterministically via HTTP `429` (`contexo_budget_exceeded`) and wrapped-process termination (`contexo proxy -- <cmd>`).
+- **Brief-quality eval suite (`contexo eval`):** Reproducible multi-hop benchmark scoring section compliance, cumulative Dead-end retention, superseded Decision reconciliation, token reduction, and secret leak rate (`0` leaks).
+
 ## 0.6.0
 
 - **Zero-touch native transcript importers (`contexo import` / `contexo save --auto`):** Auto-discovers and parses native session transcripts from Claude Code (`~/.claude/projects`), Codex CLI (`~/.codex/sessions`), and Gemini CLI (`~/.gemini`) with zero copy-paste.

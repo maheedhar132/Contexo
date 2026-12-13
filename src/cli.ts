@@ -8,6 +8,8 @@ import { handoffCommand } from "./commands/handoff.js";
 import { estimateCommand } from "./commands/estimate.js";
 import { statsCommand } from "./commands/stats.js";
 import { budgetRun, budgetSet, budgetShow } from "./commands/budget.js";
+import { proxyCommand } from "./commands/proxy.js";
+import { evalCommand } from "./commands/eval.js";
 import { hookCommand } from "./commands/hook.js";
 import { startMcpServer } from "./mcp.js";
 import { VERSION } from "./version.js";
@@ -33,6 +35,7 @@ program
   .option("-m, --model <model>", "Model for token counting", DEFAULT_MODEL)
   .option("--from <harness>", `Source harness (${HARNESS_IDS.join(" | ")})`)
   .option("-c, --continues <id>", "Chain this session onto a prior one (id or prefix), for cumulative handoff")
+  .option("--no-redact", "Disable automatic secret redaction before saving")
   .action(async (opts) => {
     await saveCommand({
       name: opts.name,
@@ -42,6 +45,7 @@ program
       model: opts.model as ModelId,
       from: opts.from,
       continues: opts.continues,
+      redact: Boolean(opts.redact),
     });
   });
 
@@ -54,6 +58,7 @@ program
   .option("-m, --model <model>", "Model for token counting", DEFAULT_MODEL)
   .option("-c, --continues <id>", "Chain onto a prior session id or prefix")
   .option("--any-project", "Allow importing the newest transcript even if saved from another directory")
+  .option("--no-redact", "Disable automatic secret redaction before saving")
   .action(async (opts) => {
     await importCommand({
       from: opts.from as ImportSource,
@@ -62,6 +67,7 @@ program
       model: opts.model as ModelId,
       continues: opts.continues,
       anyProject: Boolean(opts.anyProject),
+      redact: Boolean(opts.redact),
     });
   });
 
@@ -99,6 +105,7 @@ program
   .option("--local", "Store full brief in gitignored .contexo/handoff.md and write lightweight bridge pointers")
   .option("--max-tokens <n>", "Brief token budget warning threshold", (v) => Number.parseInt(v, 10))
   .option("--any-project", "Allow handing off the newest session from any project")
+  .option("--no-redact", "Disable automatic secret redaction before writing handoff files")
   .action(async (target: string, opts) => {
     if (!isHandoffTarget(target)) exitBadTarget(target);
     await handoffCommand(target, {
@@ -110,12 +117,13 @@ program
       local: opts.local ? true : undefined,
       maxTokens: opts.maxTokens,
       allProjects: Boolean(opts.anyProject),
+      redact: Boolean(opts.redact),
     });
   });
 
 program
   .command("clear [target]")
-  .description(`Remove Contexo handoff blocks from harness configs (default: all)`)
+  .description("Remove Contexo handoff blocks from harness configs (default: all)")
   .action((target?: string) => {
     const chosen = target ?? "all";
     if (!isHandoffTarget(chosen)) exitBadTarget(chosen);
@@ -157,13 +165,47 @@ budget
 
 program
   .command("run")
-  .description("Run a wrapped agent with hard budget enforcement: contexo run -- <cmd> [args...]")
+  .description("Run a wrapped agent with output-scanned budget enforcement: contexo run -- <cmd> [args...]")
   .allowUnknownOption()
   .allowExcessArguments()
   .action(async (_opts, cmd) => {
     const argv = cmd.args ?? [];
     const code = await budgetRun(argv);
     process.exit(code);
+  });
+
+program
+  .command("proxy")
+  .description("Start local API proxy for exact provider token metering & hard budget caps (or wrap: contexo proxy -- <cmd>)")
+  .option("-p, --port <port>", "Local port to listen on (default 4319, or ephemeral when wrapping a command)", (v) =>
+    Number.parseInt(v, 10),
+  )
+  .option("-q, --quiet", "Suppress per-request token log lines")
+  .allowUnknownOption()
+  .allowExcessArguments()
+  .action(async (opts, cmd) => {
+    const code = await proxyCommand({
+      port: opts.port,
+      quiet: Boolean(opts.quiet),
+      argv: cmd.args ?? [],
+    });
+    process.exit(code);
+  });
+
+program
+  .command("eval")
+  .description("Run the brief-quality benchmark suite (Dead-end retention, decision accuracy, token reduction, 0 secret leaks)")
+  .option("--live", "Run compression live through a configured LLM provider instead of the golden reference corpus")
+  .option("-p, --provider <provider>", "Provider for --live: anthropic | openai | gemini | ollama")
+  .option("--model <model>", "Override model for --live")
+  .option("--json", "Output JSON summary")
+  .action(async (opts) => {
+    await evalCommand({
+      live: Boolean(opts.live),
+      provider: opts.provider as CompressionProvider | undefined,
+      model: opts.model,
+      json: Boolean(opts.json),
+    });
   });
 
 program
